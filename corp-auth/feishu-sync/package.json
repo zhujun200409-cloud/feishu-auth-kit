@@ -1,0 +1,14 @@
+{
+  "name": "feishu-sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env --experimental-strip-types src/index.ts",
+    "reconcile": "node --env-file=.env --experimental-strip-types src/reconcile.ts"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.78.0",
+    "pg": "^8.23.1",
+    "ioredis": "^6.2.0"
+  }
+}

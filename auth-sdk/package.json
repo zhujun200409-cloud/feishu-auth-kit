@@ -1,0 +1,58 @@
+{
+  "name": "@org/auth-sdk",
+  "version": "0.1.0",
+  "description": "轻量认证 SDK：业务 zone 通过内网调用 auth zone 校验会话与权限，不依赖 Better Auth 服务端",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "default": "./dist/core.js"
+    },
+    "./next-app": {
+      "types": "./dist/next-app.d.ts",
+      "default": "./dist/next-app.js"
+    },
+    "./next-pages": {
+      "types": "./dist/next-pages.d.ts",
+      "default": "./dist/next-pages.js"
+    },
+    "./edge": {
+      "types": "./dist/edge.d.ts",
+      "default": "./dist/edge.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "next": ">=13.4",
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "typescript": "^7.0.2"
+  }
+}

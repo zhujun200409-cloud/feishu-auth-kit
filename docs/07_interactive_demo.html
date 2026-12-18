@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>飞书 SSO + Better Auth Multi-Zones 交互演示</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-3 sm:p-5">
+  <div class="max-w-6xl mx-auto space-y-4">
+    <!-- 顶部标题与快捷控制 -->
+    <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-lg font-semibold m-0">飞书 SSO + Better Auth 多仓库微应用交互演示</h1>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">方案 B · 集中会话服务 + 轻量 SDK</span>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] mt-1 mb-0">
+          与参考实现代码 1:1 对应的浏览器端交互沙箱：点击体验完整跳转、鉴权、角色即时生效、403 拦截与离职封禁。
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btn-offboard" class="text-xs px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--accent)] cursor-pointer transition">
+          模拟飞书离职事件 (feishu-sync)
+        </button>
+        <button id="btn-reset" class="text-xs px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--accent)] cursor-pointer transition">
+          重置演示数据
+        </button>
+      </div>
+    </header>
+
+    <!-- 主体：左侧模拟浏览器 + 右侧实时链路/状态监视器 -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <!-- 模拟浏览器窗口 -->
+      <section class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden shadow-sm">
+        <!-- 模拟地址栏 -->
+        <div class="px-3 py-2.5 bg-[var(--sidebar)] border-b border-[var(--border)] flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--error)] opacity-70"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--warning)] opacity-70"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--success)] opacity-70"></span>
+          </div>
+          <div class="flex-1 min-w-0 flex items-center gap-2 bg-[var(--background)] border border-[var(--border)] rounded-lg px-2.5 py-1">
+            <span id="zone-badge" class="text-xs px-1.5 py-0.5 rounded font-medium shrink-0 bg-[var(--secondary)] text-[var(--secondary-foreground)]">gateway</span>
+            <code id="url-bar" class="text-xs font-mono text-[var(--foreground)] truncate">https://portal.corp.example.com/dashboard</code>
+          </div>
+          <button id="btn-go-dash" class="text-xs px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--accent)] cursor-pointer shrink-0">
+            访问 /dashboard
+          </button>
+        </div>
+
+        <!-- 跳转提示条 -->
+        <div id="redirect-banner" class="hidden px-4 py-2 text-xs bg-[var(--secondary)] text-[var(--secondary-foreground)] border-b border-[var(--border)] flex items-center justify-between gap-2">
+          <span id="redirect-text"></span>
+          <span class="font-mono opacity-80">PKCE S256</span>
+        </div>
+
+        <!-- 页面渲染区 -->
+        <div id="viewport" class="p-4 sm:p-6 min-h-[380px]"></div>
+      </section>
+
+      <!-- 右侧实时观测面板 -->
+      <aside class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden shadow-sm">
+        <div class="flex items-center justify-between border-b border-[var(--border)] bg-[var(--sidebar)] px-3 pt-2">
+          <div class="flex gap-1">
+            <button data-tab="trace" class="tab-btn text-xs font-medium px-3 py-2 border-b-2 border-[var(--primary)] text-[var(--foreground)] cursor-pointer">
+              实时请求链路 <span id="trace-count" class="ml-1 font-mono text-[var(--muted-foreground)]">0</span>
+            </button>
+            <button data-tab="state" class="tab-btn text-xs font-medium px-3 py-2 border-b-2 border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">
+              Cookie / Valkey / DB
+            </button>
+          </div>
+          <button id="btn-clear-trace" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] pb-2 cursor-pointer">清空</button>
+        </div>
+
+        <div id="panel-trace" class="p-3 space-y-2 max-h-[460px] overflow-y-auto"></div>
+        <div id="panel-state" class="hidden p-3 space-y-3 max-h-[460px] overflow-y-auto text-xs"></div>
+      </aside>
+    </div>
+
+    <!-- 底部引导步骤条 -->
+    <footer class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 sm:p-4">
+      <div class="text-xs font-semibold mb-2">推荐体验路径（对应已通过的 13 项 E2E 测试）</div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs text-[var(--muted-foreground)]">
+        <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+          <div class="font-medium text-[var(--foreground)] mb-1">1. 管理员登录 & 跨 Zone</div>
+          选「张三（管理员）」回看板 → 点「导出报表」成功 → 点右上角进 `/admin` 管理角色。
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+          <div class="font-medium text-[var(--foreground)] mb-1">2. 普通员工 & 403 拦截</div>
+          退出后选「李四」→ 导出按钮隐藏，点「绕过 UI 直接调用导出」看服务端 403 拒绝。
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+          <div class="font-medium text-[var(--foreground)] mb-1">3. 实时赋权 & 离职踢人</div>
+          用张三把李四改为 `finance` 后切回李四立即可导出；点顶部「模拟飞书离职事件」立刻吊销会话。
+        </div>
+        <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+          <div class="font-medium text-[var(--foreground)] mb-1">4. 租户隔离 & 破窗限流</div>
+          选「外部租户用户」看登录被拒；在登录页点底部应急入口连续输错 5 次触发 429 限流。
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const PORTAL = 'https://portal.corp.example.com';
+    const ROLE_PERMS = {
+      admin: { user: ['list', 'set-role', 'ban'], report: ['read', 'export'], order: ['read', 'refund'] },
+      finance: { report: ['read', 'export'], order: ['read', 'refund'] },
+      member: { report: ['read'], order: ['read'] },
+    };
+    const FEISHU_DIRECTORY = {
+      zhangsan: {
+        user_id: 'ou_zhangsan',
+        name: '张三（管理员）',
+        enterprise_email: 'zhangsan@corp.example.com',
+        tenant_key: 'tenant_demo',
+        desc: '命中 ADMIN_FEISHU_IDS → 首次绑定自动授 admin，拥有导出与 /admin 权限',
+      },
+      lisi: {
+        user_id: 'ou_lisi',
+        name: '李四（普通员工）',
+        enterprise_email: '',
+        tenant_key: 'tenant_demo',
+        desc: '无企业邮箱 → 占位邮箱 ou_lisi@feishu.invalid，默认 member，无导出权限',
+      },
+      outsider: {
+        user_id: 'ou_x',
+        name: '外部租户用户',
+        enterprise_email: 'x@other.com',
+        tenant_key: 'tenant_other',
+        desc: 'tenant_key=tenant_other（非本企业）→ getUserInfo 校验直接拒绝',
+      },
+    };
+    const ERROR_TEXT = {
+      unable_to_get_user_info: '登录被拒绝：非本企业飞书账号（tenant_key 不匹配），未签发 Cookie。',
+      banned: '账号已被禁用或已离职，无法建立会话，请联系管理员。',
+      signed_out: '您已安全退出登录（已销毁服务端会话，且不会自动重跳飞书）。',
+    };
+
+    let state;
+    function initState() {
+      state = {
+        users: [
+          { id: 'usr_ops', name: '应急管理员', email: 'ops@corp.example.com', feishuUserId: '', role: 'admin', banned: false, isBreakGlass: true },
+        ],
+        localUsers: {}, // dashboard JIT map
+        sessions: {},   // Valkey + DB: token -> { id, userId, expiresAt }
+        cookieToken: null,
+        pendingOAuth: null, // { state, next }
+        emailRateLimit: 0,
+        route: '/dashboard',
+        routeParams: {},
+        exportOutput: null,
+        showBreakGlass: false,
+        breakGlassMsg: null,
+        activeTab: 'trace',
+        traces: [],
+        seq: 1,
+      };
+    }
+
+    function logTrace(method, path, status, note, zone = 'auth') {
+      const now = new Date().toTimeString().slice(0, 8);
+      state.traces.unshift({ id: state.seq++, time: now, method, path, status, note, zone });
+      if (state.traces.length > 60) state.traces.pop();
+    }
+
+    function getActiveSession() {
+      if (!state.cookieToken) return null;
+      const s = state.sessions[state.cookieToken];
+      if (!s) return null;
+      const u = state.users.find((x) => x.id === s.userId);
+      if (!u || u.banned) return null;
+      return { user: u, session: s };
+    }
+
+    function hasPermission(user, perms) {
+      const grants = ROLE_PERMS[user.role] || {};
+      return Object.entries(perms).every(([res, acts]) => acts.every((a) => (grants[res] || []).includes(a)));
+    }
+
+    function ensureLocalUser(u) {
+      const key = u.feishuUserId || u.email;
+      if (!state.localUsers[key]) {
+        const idx = Object.keys(state.localUsers).length + 1;
+        state.localUsers[key] = { id: `local_${idx}`, feishuUserId: key, displayName: u.name };
+      }
+      return state.localUsers[key];
+    }
+
+    function createSession(user) {
+      const token = 'tok_' + Math.random().toString(36).slice(2, 12);
+      state.sessions[token] = {
+        id: 'ses_' + Math.random().toString(36).slice(2, 8),
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 12 * 3600 * 1000).toISOString().slice(11, 19) + ' (+12h)',
+      };
+      state.cookieToken = token;
+      return token;
+    }
+
+    function setBanner(text) {
+      const el = document.getElementById('redirect-banner');
+      if (!text) { el.classList.add('hidden'); return; }
+      document.getElementById('redirect-text').textContent = text;
+      el.classList.remove('hidden');
+    }
+
+    function navigate(path, params = {}) {
+      state.exportOutput = null;
+      state.breakGlassMsg = null;
+
+      if (path === '/dashboard') {
+        // 1) dashboard proxy.ts 乐观检查 Cookie
+        if (!state.cookieToken) {
+          logTrace('GET', '/dashboard', 307, 'proxy.ts 无 corp.session_token → 跳 /auth/sign-in', 'dashboard');
+          return startAutoSignIn('/dashboard');
+        }
+        // 2) SDK 内网调用 auth zone /api/authz/session
+        const s = getActiveSession();
+        if (!s) {
+          logTrace('GET', '/api/authz/session', 401, '内网校验失败（会话已吊销或已封禁）→ 清除并重登', 'sdk → auth');
+          state.cookieToken = null;
+          return startAutoSignIn('/dashboard');
+        }
+        logTrace('GET', '/api/authz/session', 200, `校验通过：${s.user.name} (${s.user.role})`, 'sdk → auth');
+        const canExport = hasPermission(s.user, { report: ['export'] });
+        logTrace('POST', '/api/authz/check', 200, `report:export → allowed=${canExport}`, 'sdk → auth');
+        logTrace('GET', '/dashboard', 200, '渲染业务看板 + AuthProvider', 'dashboard');
+        setBanner(null);
+        state.route = '/dashboard';
+        state.routeParams = {};
+        return render();
+      }
+
+      if (path === '/admin') {
+        const s = getActiveSession();
+        if (!s) {
+          logTrace('GET', '/admin', 307, '未登录 → 跳 /auth/sign-in?next=/admin', 'auth');
+          return startAutoSignIn('/admin');
+        }
+        const ok = hasPermission(s.user, { user: ['list'] });
+        logTrace('GET', '/admin', ok ? 200 : 403, ok ? 'user:list 通过 → 展示用户与角色表' : `角色 ${s.user.role} 无 user:list 权限`, 'auth');
+        setBanner(null);
+        state.route = '/admin';
+        state.routeParams = {};
+        return render();
+      }
+
+      if (path === '/auth/sign-in') {
+        logTrace('GET', `/auth/sign-in${params.error ? '?error=' + params.error : ''}`, 200, params.error ? `展示登录页（${params.error}）` : '登录页', 'auth');
+        setBanner(null);
+        state.route = '/auth/sign-in';
+        state.routeParams = params;
+        return render();
+      }
+
+      if (path === '/auth/sign-out') {
+        const next = params.next || '/dashboard';
+        if (state.cookieToken) {
+          delete state.sessions[state.cookieToken];
+          state.cookieToken = null;
+        }
+        logTrace('POST', '/api/auth/sign-out', 200, '销毁 Valkey + DB 会话并清除 Cookie', 'auth');
+        return navigate('/auth/sign-in', { error: 'signed_out', next });
+      }
+    }
+
+    function startAutoSignIn(next) {
+      const oauthState = 'st_' + Math.random().toString(36).slice(2, 10);
+      state.pendingOAuth = { state: oauthState, next };
+      logTrace('GET', `/auth/sign-in?next=${encodeURIComponent(next)}`, 200, '无错误自动触发 signIn.social(feishu)', 'auth');
+      logTrace('POST', '/api/auth/sign-in/social', 200, `签发 corp.state Cookie + PKCE challenge → 跳飞书`, 'auth');
+      setBanner(`未登录拦截：/dashboard (307) → /auth/sign-in → 自动跳转飞书 OAuth 授权页`);
+      state.route = '/mock-feishu/authorize';
+      state.routeParams = { next, state: oauthState };
+      render();
+    }
+
+    function handleFeishuPick(key) {
+      const profile = FEISHU_DIRECTORY[key];
+      const next = state.pendingOAuth?.next || '/dashboard';
+      const code = 'code_' + Math.random().toString(36).slice(2, 10);
+      logTrace('GET', `/mock-feishu/authorize?mock_user=${key}`, 302, `同意授权 → 回调 /api/auth/callback/feishu?code=${code}`, 'feishu');
+      logTrace('POST', '/oauth/v3/token', 200, 'JSON Body + PKCE code_verifier 校验通过 → access_token', 'auth → feishu');
+
+      // tenant_key 校验
+      if (profile.tenant_key !== 'tenant_demo') {
+        logTrace('GET', '/open-apis/authen/v1/user_info', 200, `tenant_key=${profile.tenant_key} ≠ tenant_demo → 拒绝登录`, 'auth → feishu');
+        logTrace('GET', '/api/auth/callback/feishu', 302, '拒绝签发 Cookie → /auth/sign-in?error=unable_to_get_user_info', 'auth');
+        return navigate('/auth/sign-in', { error: 'unable_to_get_user_info', next });
+      }
+
+      logTrace('GET', '/open-apis/authen/v1/user_info', 200, `tenant_key 校验通过，身份主键 user_id=${profile.user_id}`, 'auth → feishu');
+
+      // 查找或创建用户（databaseHooks.account.create.after）
+      let u = state.users.find((x) => x.feishuUserId === profile.user_id);
+      if (!u) {
+        const isInitialAdmin = profile.user_id === 'ou_zhangsan';
+        u = {
+          id: 'usr_' + key,
+          name: profile.name,
+          email: profile.enterprise_email || `${profile.user_id}@feishu.invalid`,
+          feishuUserId: profile.user_id,
+          role: isInitialAdmin ? 'admin' : 'member',
+          banned: false,
+        };
+        state.users.push(u);
+        logTrace('HOOK', 'account.create.after', 200, `写入 feishuUserId=${u.feishuUserId}${isInitialAdmin ? '，命中 ADMIN_FEISHU_IDS → role=admin' : ''}`, 'auth');
+      } else if (u.banned) {
+        logTrace('GET', '/api/auth/callback/feishu', 302, '用户已封禁 → 拒绝建立会话 (?error=banned)', 'auth');
+        return navigate('/auth/sign-in', { error: 'banned', next });
+      } else {
+        logTrace('HOOK', 'overrideUserInfo', 200, `同步最新姓名/头像，保留已有角色 role=${u.role}`, 'auth');
+      }
+
+      createSession(u);
+      logTrace('GET', '/api/auth/callback/feishu', 302, `Set-Cookie: corp.session_token (HttpOnly) → ${next}`, 'auth');
+      return navigate(next);
+    }
+
+    function handleExportAction(viaBypass) {
+      const s = getActiveSession();
+      if (!s) return navigate('/dashboard');
+      const allowed = hasPermission(s.user, { report: ['export'] });
+      logTrace(
+        'POST',
+        '/api/authz/check',
+        200,
+        `${viaBypass ? '[绕过UI直调] ' : ''}Server Action requirePermission(report:export) → allowed=${allowed}`,
+        'sdk → auth',
+      );
+      if (!allowed) {
+        logTrace('ACTION', 'exportReport()', 403, 'ForbiddenError → 返回 403 无权限', 'dashboard');
+        state.exportOutput = { ok: false, text: '403 无权限（服务端 requirePermission 已拦截）' };
+      } else {
+        logTrace('ACTION', 'exportReport()', 200, '权限通过 → 生成报表导出', 'dashboard');
+        state.exportOutput = { ok: true, text: `已导出 ${new Date().toISOString()}` };
+      }
+      render();
+    }
+
+    function handleBreakGlassSubmit(email, password) {
+      state.emailRateLimit += 1;
+      if (state.emailRateLimit > 5) {
+        logTrace('POST', '/api/auth/sign-in/email', 429, '触发 /sign-in/email 严格限流（5次/60秒防爆破）', 'auth');
+        state.breakGlassMsg = '429 Too Many Requests：应急密码登录已触发 5次/分钟 防爆破限流（飞书登录不受影响）。';
+        return render();
+      }
+      if (email === 'ops@corp.example.com' && password === 'DemoBreakGlass!2026') {
+        const ops = state.users.find((u) => u.email === email);
+        createSession(ops);
+        logTrace('POST', '/api/auth/sign-in/email', 200, '应急管理员密码校验通过 → 签发 admin 会话', 'auth');
+        return navigate(state.routeParams.next || '/dashboard');
+      }
+      logTrace('POST', '/api/auth/sign-in/email', 401, `邮箱或密码错误（当前窗口计数 ${state.emailRateLimit}/5）`, 'auth');
+      state.breakGlassMsg = `邮箱或密码错误（当前限流计数 ${state.emailRateLimit}/5，第 6 次将触发 429）。`;
+      render();
+    }
+
+    function handleSetRole(userId, newRole) {
+      const u = state.users.find((x) => x.id === userId);
+      if (!u) return;
+      const oldRole = u.role;
+      u.role = newRole;
+      logTrace('POST', '/admin (setRole)', 200, `${u.name}：${oldRole} → ${newRole}（无 cookieCache，即时生效）`, 'auth');
+      render();
+    }
+
+    function handleToggleBan(userId) {
+      const u = state.users.find((x) => x.id === userId);
+      if (!u) return;
+      u.banned = !u.banned;
+      let revoked = 0;
+      if (u.banned) {
+        for (const [tok, ses] of Object.entries(state.sessions)) {
+          if (ses.userId === u.id) { delete state.sessions[tok]; revoked++; }
+        }
+        logTrace('POST', '/admin (banUser)', 200, `已禁用 ${u.name}，吊销 ${revoked} 个活跃会话`, 'auth');
+      } else {
+        logTrace('POST', '/admin (unbanUser)', 200, `已恢复 ${u.name} 账号正常状态`, 'auth');
+      }
+      render();
+    }
+
+    function handleSimulateOffboard() {
+      const active = getActiveSession();
+      const target = (active && active.user.feishuUserId ? active.user : null) || state.users.find((u) => u.feishuUserId === 'ou_lisi') || state.users.find((u) => u.feishuUserId);
+      if (!target) {
+        logTrace('WS', 'contact.user.deleted_v3', 200, '暂无可封禁的飞书用户，请先用张三或李四登录一次', 'feishu-sync');
+        return render();
+      }
+      target.banned = true;
+      let revoked = 0;
+      for (const [tok, ses] of Object.entries(state.sessions)) {
+        if (ses.userId === target.id) { delete state.sessions[tok]; revoked++; }
+      }
+      logTrace('WS', 'contact.user.deleted_v3', 200, `feishu-sync 封禁 ${target.name} (${target.feishuUserId})，清理 DB+Valkey 共 ${revoked} 个会话`, 'feishu-sync');
+      // 如果当前正是该用户，立即触发一次页面刷新展示踢出效果
+      if (active && active.user.id === target.id) {
+        return navigate('/dashboard');
+      }
+      render();
+    }
+
+    function statusPillClass(code) {
+      if (code >= 400) return 'text-[var(--error)] border-[var(--error)]';
+      if (code >= 300) return 'text-[var(--warning)] border-[var(--warning)]';
+      return 'text-[var(--success)] border-[var(--success)]';
+    }
+
+    function renderViewport() {
+      const vp = document.getElementById('viewport');
+      const urlBar = document.getElementById('url-bar');
+      const badge = document.getElementById('zone-badge');
+
+      if (state.route === '/mock-feishu/authorize') {
+        badge.textContent = '飞书开放平台';
+        urlBar.textContent = `https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_mock_app&state=${state.routeParams.state}&code_challenge_method=S256`;
+        vp.innerHTML = `
+          <div class="max-w-md mx-auto space-y-4">
+            <div>
+              <span class="inline-block text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] font-medium">Mock 飞书开放平台 · OAuth 2.0 + PKCE</span>
+              <h2 class="text-base font-semibold mt-2 mb-1">选择测试账号授权登录</h2>
+              <p class="text-xs text-[var(--muted-foreground)] m-0">点击任意账号模拟飞书用户点击「同意授权」并回调 auth zone。</p>
+            </div>
+            <div class="space-y-2.5">
+              ${Object.entries(FEISHU_DIRECTORY).map(([k, u]) => `
+                <button data-pick="${k}" class="w-full text-left p-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] hover:bg-[var(--accent)] transition cursor-pointer">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-sm text-[var(--foreground)]">${u.name}</span>
+                    <span class="text-xs font-mono text-[var(--muted-foreground)]">${u.user_id}</span>
+                  </div>
+                  <div class="text-xs text-[var(--muted-foreground)] mt-1">${u.desc}</div>
+                </button>
+              `).join('')}
+            </div>
+            <div class="pt-2 border-t border-[var(--border)] flex justify-between items-center text-xs">
+              <span class="text-[var(--muted-foreground)]">飞书服务异常？</span>
+              <button id="go-break-glass" class="text-[var(--link)] hover:underline cursor-pointer">返回 auth 登录页使用应急通道 →</button>
+            </div>
+          </div>
+        `;
+        vp.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => handleFeishuPick(b.dataset.pick)));
+        vp.querySelector('#go-break-glass').addEventListener('click', () => {
+          state.showBreakGlass = true;
+          navigate('/auth/sign-in', { error: 'signed_out', next: state.routeParams.next || '/dashboard' });
+        });
+        return;
+      }
+
+      if (state.route === '/auth/sign-in') {
+        badge.textContent = 'auth zone';
+        const qs = new URLSearchParams();
+        if (state.routeParams.error) qs.set('error', state.routeParams.error);
+        if (state.routeParams.next) qs.set('next', state.routeParams.next);
+        urlBar.textContent = `${PORTAL}/auth/sign-in${qs.toString() ? '?' + qs : ''}`;
+        const errMsg = state.breakGlassMsg || (state.routeParams.error ? ERROR_TEXT[state.routeParams.error] || state.routeParams.error : null);
+        vp.innerHTML = `
+          <div class="max-w-sm mx-auto space-y-4 py-2">
+            <div>
+              <span class="inline-block text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] font-medium">auth zone · Better Auth 1.7</span>
+              <h2 class="text-base font-semibold mt-2 mb-1">企业门户登录</h2>
+            </div>
+            ${errMsg ? `<div class="p-3 rounded-lg border border-[var(--error)] text-xs text-[var(--error)] bg-[var(--background)]">${errMsg}</div>` : ''}
+            <button id="btn-feishu-login" class="w-full py-2.5 px-4 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-sm cursor-pointer hover:opacity-90 transition">
+              使用飞书登录
+            </button>
+            <div class="pt-4 border-t border-[var(--border)]">
+              <button id="toggle-bg" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer">
+                飞书不可用？管理员应急登录
+              </button>
+              ${state.showBreakGlass ? `
+                <form id="bg-form" class="mt-3 space-y-2.5 p-3 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                  <div class="text-xs text-[var(--muted-foreground)]">演示凭据：<code class="font-mono text-[var(--foreground)]">ops@corp.example.com</code> / <code class="font-mono text-[var(--foreground)]">DemoBreakGlass!2026</code></div>
+                  <input id="bg-email" type="email" value="ops@corp.example.com" required class="w-full text-xs px-2.5 py-2 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]" />
+                  <input id="bg-pwd" type="password" value="DemoBreakGlass!2026" required class="w-full text-xs px-2.5 py-2 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]" />
+                  <div class="flex gap-2">
+                    <button type="submit" class="flex-1 text-xs py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">应急登录</button>
+                    <button type="button" id="btn-wrong-pwd" class="text-xs px-2.5 py-2 rounded-md border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--accent)] cursor-pointer">试错密码(测429)</button>
+                  </div>
+                </form>
+              ` : ''}
+            </div>
+          </div>
+        `;
+        vp.querySelector('#btn-feishu-login').addEventListener('click', () => startAutoSignIn(state.routeParams.next || '/dashboard'));
+        vp.querySelector('#toggle-bg').addEventListener('click', () => { state.showBreakGlass = !state.showBreakGlass; render(); });
+        const form = vp.querySelector('#bg-form');
+        if (form) {
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            handleBreakGlassSubmit(vp.querySelector('#bg-email').value, vp.querySelector('#bg-pwd').value);
+          });
+          vp.querySelector('#btn-wrong-pwd').addEventListener('click', () => handleBreakGlassSubmit('ops@corp.example.com', 'wrong-pwd'));
+        }
+        return;
+      }
+
+      if (state.route === '/dashboard') {
+        const s = getActiveSession();
+        if (!s) return navigate('/dashboard');
+        const u = s.user;
+        const local = ensureLocalUser(u);
+        const canExport = hasPermission(u, { report: ['export'] });
+        badge.textContent = 'dashboard zone';
+        urlBar.textContent = `${PORTAL}/dashboard`;
+        vp.innerHTML = `
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+              <div>
+                <span class="inline-block text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] font-medium">dashboard zone · Next 16</span>
+                <h2 class="text-base font-semibold mt-1.5 mb-0">业务看板</h2>
+              </div>
+              <button id="link-admin" class="text-xs text-[var(--link)] font-medium hover:underline cursor-pointer">
+                用户与角色管理（auth zone）→
+              </button>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+              <div class="flex flex-wrap items-center gap-2 text-sm">
+                <span class="font-semibold">${u.name}</span>
+                <span class="text-xs px-2 py-0.5 rounded-md font-mono font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">${u.role}</span>
+                ${u.feishuUserId ? `<span class="text-xs font-mono text-[var(--muted-foreground)]">飞书ID ${u.feishuUserId}</span>` : `<span class="text-xs text-[var(--warning)]">破窗应急账号</span>`}
+              </div>
+              <div class="text-xs text-[var(--muted-foreground)]">
+                邮箱：<span class="font-mono">${u.email}</span> · 本地业务库用户：<span class="font-mono">${local.id}</span>（JIT 自动建档）
+              </div>
+            </div>
+
+            <div class="space-y-2.5">
+              <div class="flex flex-wrap items-center gap-2">
+                ${canExport
+                  ? `<button id="btn-export" class="text-xs px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer hover:opacity-90">导出报表</button>`
+                  : `<span class="text-xs px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-dashed border-[var(--border)] text-[var(--muted-foreground)]">&lt;Can grant="report:export"&gt; 按钮已隐藏</span>`
+                }
+                <button id="btn-export-bypass" class="text-xs px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--accent)] cursor-pointer">
+                  （测试）绕过 UI 直接调用导出
+                </button>
+                <button id="btn-sign-out" class="ml-auto text-xs text-[var(--error)] hover:underline cursor-pointer">
+                  退出 ${u.name}
+                </button>
+              </div>
+              ${state.exportOutput ? `
+                <div class="text-xs font-medium px-3 py-2 rounded-lg border ${state.exportOutput.ok ? 'border-[var(--success)] text-[var(--success)]' : 'border-[var(--error)] text-[var(--error)]'} bg-[var(--background)]">
+                  ${state.exportOutput.text}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+        vp.querySelector('#link-admin').addEventListener('click', () => navigate('/admin'));
+        vp.querySelector('#btn-export')?.addEventListener('click', () => handleExportAction(false));
+        vp.querySelector('#btn-export-bypass').addEventListener('click', () => handleExportAction(true));
+        vp.querySelector('#btn-sign-out').addEventListener('click', () => navigate('/auth/sign-out', { next: '/dashboard' }));
+        return;
+      }
+
+      if (state.route === '/admin') {
+        const s = getActiveSession();
+        if (!s) return navigate('/admin');
+        const isAdmin = hasPermission(s.user, { user: ['list'] });
+        badge.textContent = 'auth zone';
+        urlBar.textContent = `${PORTAL}/admin`;
+        if (!isAdmin) {
+          vp.innerHTML = `
+            <div class="max-w-md mx-auto py-6 space-y-3">
+              <div class="p-4 rounded-xl border border-[var(--error)] bg-[var(--background)]">
+                <div class="text-sm font-semibold text-[var(--error)]">403：需要管理员角色</div>
+                <p class="text-xs text-[var(--muted-foreground)] mt-1 mb-0">当前登录：${s.user.name}（角色 ${s.user.role}），无 <code>user:list</code> 权限。</p>
+              </div>
+              <button id="back-dash" class="text-xs text-[var(--link)] hover:underline cursor-pointer">← 返回业务看板</button>
+            </div>
+          `;
+          vp.querySelector('#back-dash').addEventListener('click', () => navigate('/dashboard'));
+          return;
+        }
+
+        vp.innerHTML = `
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+              <div>
+                <span class="inline-block text-xs px-2 py-0.5 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] font-medium">auth zone · Better Auth 1.7</span>
+                <h2 class="text-base font-semibold mt-1.5 mb-0">用户与角色管理</h2>
+              </div>
+              <div class="flex items-center gap-3 text-xs">
+                <button id="back-dash" class="text-[var(--link)] hover:underline cursor-pointer">← 返回业务看板</button>
+                <button id="btn-sign-out" class="text-[var(--error)] hover:underline cursor-pointer">退出</button>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs border-collapse">
+                <thead>
+                  <tr class="text-left text-[var(--muted-foreground)] border-b border-[var(--border)]">
+                    <th class="py-2 pr-2">姓名</th>
+                    <th class="py-2 pr-2">飞书 ID</th>
+                    <th class="py-2 pr-2">角色</th>
+                    <th class="py-2 pr-2">状态</th>
+                    <th class="py-2">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${state.users.map((u) => `
+                    <tr class="border-b border-[var(--border)]">
+                      <td class="py-2.5 pr-2">
+                        <div class="font-medium">${u.name}</div>
+                        <div class="text-[var(--muted-foreground)] font-mono">${u.email}</div>
+                      </td>
+                      <td class="py-2.5 pr-2 font-mono">${u.feishuUserId || '-'}</td>
+                      <td class="py-2.5 pr-2">
+                        <div class="flex items-center gap-1.5">
+                          <select data-role-select="${u.id}" class="text-xs px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]">
+                            ${['admin', 'finance', 'member'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+                          </select>
+                          <button data-save-role="${u.id}" class="text-xs px-2 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">保存</button>
+                        </div>
+                      </td>
+                      <td class="py-2.5 pr-2 font-medium ${u.banned ? 'text-[var(--error)]' : 'text-[var(--success)]'}">${u.banned ? '已禁用' : '正常'}</td>
+                      <td class="py-2.5">
+                        ${u.id !== s.user.id ? `<button data-ban="${u.id}" class="text-xs px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--accent)] cursor-pointer">${u.banned ? '恢复' : '禁用'}</button>` : '<span class="text-[var(--muted-foreground)]">当前</span>'}
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+            <p class="text-xs text-[var(--muted-foreground)] m-0">提示：若列表中还没有李四，请先退出并用「李四」登录一次触发建档，再切回「张三」为其授权。</p>
+          </div>
+        `;
+        vp.querySelector('#back-dash').addEventListener('click', () => navigate('/dashboard'));
+        vp.querySelector('#btn-sign-out').addEventListener('click', () => navigate('/auth/sign-out', { next: '/dashboard' }));
+        vp.querySelectorAll('[data-save-role]').forEach((b) =>
+          b.addEventListener('click', () => {
+            const uid = b.dataset.saveRole;
+            const role = vp.querySelector(`[data-role-select="${uid}"]`).value;
+            handleSetRole(uid, role);
+          }),
+        );
+        vp.querySelectorAll('[data-ban]').forEach((b) => b.addEventListener('click', () => handleToggleBan(b.dataset.ban)));
+      }
+    }
+
+    function renderInspector() {
+      document.getElementById('trace-count').textContent = state.traces.length;
+      const traceEl = document.getElementById('panel-trace');
+      traceEl.innerHTML = state.traces.length === 0
+        ? '<div class="text-xs text-[var(--muted-foreground)] py-8 text-center">暂无请求记录</div>'
+        : state.traces.map((t) => `
+            <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1">
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="font-mono font-semibold text-[var(--foreground)] shrink-0">${t.method}</span>
+                  <code class="font-mono truncate text-[var(--foreground)]">${t.path}</code>
+                </div>
+                <span class="font-mono px-1.5 py-0.5 rounded border text-xs shrink-0 ${statusPillClass(t.status)}">${t.status}</span>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)]">
+                <span>${t.note}</span>
+                <span class="font-mono shrink-0">${t.zone} · ${t.time}</span>
+              </div>
+            </div>
+          `).join('');
+
+      const stateEl = document.getElementById('panel-state');
+      const activeSessions = Object.entries(state.sessions);
+      stateEl.innerHTML = `
+        <div class="space-y-1.5">
+          <div class="font-semibold text-[var(--foreground)]">浏览器 Cookie（同域共享）</div>
+          <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono break-all">
+            ${state.cookieToken ? `corp.session_token=${state.cookieToken}; HttpOnly; Path=/` : '<span class="text-[var(--muted-foreground)]">（空：未登录）</span>'}
+          </div>
+        </div>
+        <div class="space-y-1.5">
+          <div class="font-semibold text-[var(--foreground)]">Valkey 活跃会话（${activeSessions.length}）</div>
+          <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono space-y-1">
+            ${activeSessions.length ? activeSessions.map(([tok, s]) => {
+              const u = state.users.find((x) => x.id === s.userId);
+              return `<div>${tok} → ${u?.name || s.userId} (${s.expiresAt})</div>`;
+            }).join('') : '<span class="text-[var(--muted-foreground)]">（无活跃会话）</span>'}
+          </div>
+        </div>
+        <div class="space-y-1.5">
+          <div class="font-semibold text-[var(--foreground)]">Postgres "user" 表（${state.users.length} 行）</div>
+          <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono space-y-1">
+            ${state.users.map((u) => `<div>${u.name} | role=<b>${u.role}</b> | fid=${u.feishuUserId || '-'} | banned=${u.banned}</div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      renderViewport();
+      renderInspector();
+    }
+
+    // Tabs & controls
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.activeTab = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach((b) => {
+          const on = b.dataset.tab === state.activeTab;
+          b.classList.toggle('border-[var(--primary)]', on);
+          b.classList.toggle('text-[var(--foreground)]', on);
+          b.classList.toggle('border-transparent', !on);
+          b.classList.toggle('text-[var(--muted-foreground)]', !on);
+        });
+        document.getElementById('panel-trace').classList.toggle('hidden', state.activeTab !== 'trace');
+        document.getElementById('panel-state').classList.toggle('hidden', state.activeTab !== 'state');
+      });
+    });
+
+    document.getElementById('btn-go-dash').addEventListener('click', () => navigate('/dashboard'));
+    document.getElementById('btn-offboard').addEventListener('click', handleSimulateOffboard);
+    document.getElementById('btn-clear-trace').addEventListener('click', () => { state.traces = []; renderInspector(); });
+    document.getElementById('btn-reset').addEventListener('click', () => { initState(); navigate('/dashboard'); });
+
+    initState();
+    navigate('/dashboard');
+  </script>
+</body>
+</html>
